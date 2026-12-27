@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Long Take video studio</title>
+<style>
+body{background:#10141c;color:#eef2f8;font:16px/1.5 system-ui,sans-serif;padding:20px;max-width:760px;margin:auto}
+h1{font:600 32px Georgia,serif;margin:0}
+p{color:#93a0b8;margin:6px 0}
+label.h{display:block;margin-top:18px;font-weight:600}
+input,textarea,select,button{font:inherit;color:#eef2f8;background:#1a2130;border:1px solid #33405a;border-radius:8px;padding:9px;box-sizing:border-box}
+input[type=password],textarea{width:100%}
+textarea{min-height:120px}
+button{margin:4px 4px 0 0}
+button.on,#go{background:#ffb02e;color:#151000;border-color:#ffb02e}
+video{width:100%;border-radius:8px}
+a{color:#ffb02e}
+</style>
+</head>
+<body>
+<h1>Long Take</h1>
+<p>Builds a long video from 10 second clips. Each clip starts on the last frame of the one before.</p>
+<label class="h">fal.ai API key</label><input id="key" type="password" placeholder="Saved in this browser only">
+<label class="h">Story templates</label><div id="stories"></div>
+<label class="h">Story: one scene per line, in order</label><textarea id="story"></textarea>
+<label class="h">Character and look, repeated in every clip</label><textarea id="look" style="min-height:70px"></textarea>
+<div id="looks"></div>
+<label class="h">Camera moves, used in turn</label><div id="cams"></div>
+<label class="h">Output</label>
+<select id="len"><option value="0">Test: 1 clip</option></select>
+<select id="tier"><option value="standard">720p standard</option><option value="pro">1080p pro</option><option value="4k">4K</option></select>
+<select id="aspect"><option>16:9</option><option>9:16</option><option>1:1</option></select>
+<label><input id="sound" type="checkbox"> Sound</label>
+<p id="cost"></p>
+<button id="go">Generate</button><button id="stop">Stop</button><button id="join">Join clips</button><button id="reset">New project</button>
+<p id="status" role="status"></p>
+<div id="final"></div><div id="clips"></div>
+<script>
+const $=id=>document.getElementById(id),say=t=>$('status').textContent=t,sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// estimated US dollars per second: [silent, with sound]. Check fal.ai for today's prices.
+const RATE={standard:[.084,.126],pro:[.112,.168],'4k':[.42,.42]};
+const STORIES={
+'Action thriller':'A man in a black suit walks into a neon nightclub\nGuards spot him across the crowded floor\nHe escapes through the kitchen into a rainy alley\nHe drives away as police lights flash',
+'Travel film':'Sunrise over misty Himalayan hills\nA narrow street waking up as shops open\nWorkers in a tea garden in morning light\nTown lights at dusk seen from a hilltop',
+'Product ad':'A sleek watch emerges from darkness\nMacro view of the dial and gears\nA person wears it on a city rooftop\nThe watch rests on black stone',
+'Music video':'A singer alone in an empty warehouse\nLights pulse as dancers arrive\nThe crowd moves on a rooftop at night\nConfetti falls at sunrise'};
+const LOOKS=['Ultra HD cinematic, shallow depth of field','Golden hour light','Neon night with wet reflections','Film noir black and white','Documentary realism','Vintage 35mm film grain','Teal and orange color grade','Anime style'];
+const CAMS=['Slow dolly in','Drone aerial shot','360 degree orbit','Side tracking shot','Crane up reveal','Handheld follow','Low angle hero shot','Extreme close-up','Wide establishing shot','FPV fly-through','Dolly zoom','Slow motion'];
+
+let S={clips:[],cfg:null,job:null,frame:'',final:'',story:'',look:'',cams:[],len:'0'},busy=false,stop=false;
+try{Object.assign(S,JSON.parse(localStorage.longTake||'{}'));$('key').value=localStorage.longTakeKey||''}catch(e){}
+for(let m=2;m<=10;m++)$('len').add(new Option(m+' minutes',m));
+$('story').value=S.story;$('look').value=S.look;$('len').value=S.len;
+function save(){S.story=$('story').value;S.look=$('look').value;S.len=$('len').value;try{localStorage.longTake=JSON.stringify(S);localStorage.longTakeKey=$('key').value}catch(e){}}
+const cfg=()=>S.cfg||{tier:$('tier').value,aspect:$('aspect').value,sound:$('sound').checked};
+const total=()=>+$('len').value*6||1;
+const price=()=>Math.max(0,total()-S.clips.length)*10*RATE[cfg().tier][+cfg().sound];
+
+function chips(box,list,fn){for(const t of list){const b=document.createElement('button');b.textContent=t;if(box==='cams'&&S.cams.includes(t))b.className='on';b.onclick=()=>{fn(t,b);save()};$(box).append(b)}}
+chips('stories',Object.keys(STORIES),t=>$('story').value=STORIES[t]);
+chips('looks',LOOKS,t=>$('look').value+=($('look').value?', ':'')+t);
+chips('cams',CAMS,(t,b)=>{const i=S.cams.indexOf(t);i<0?S.cams.push(t):S.cams.splice(i,1);b.classList.toggle('on')});
+
+function player(url,box,preload){const v=document.createElement('video');v.src=url;v.controls=true;v.playsInline=true;v.preload=preload;box.append(v)}
+function link(url,text,box){const a=document.createElement('a');a.href=url;a.target='_blank';a.textContent=text;box.append(a)}
+function render(){
+  if(S.cfg){$('tier').value=S.cfg.tier;$('aspect').value=S.cfg.aspect;$('sound').checked=S.cfg.sound}
+  for(const id of ['tier','aspect','sound'])$(id).disabled=!!S.cfg;
+  $('cost').textContent=`${total()} clips wanted, ${S.clips.length} done. About $${price().toFixed(2)} still to spend.`;
+  $('clips').textContent='';
+  S.clips.forEach((url,i)=>{
+    const d=document.createElement('div'),b=document.createElement('button');d.innerHTML=`<p>Clip ${i+1}</p>`;
+    player(url,d,i>S.clips.length-4?'metadata':'none');link(url,'Open clip ',d);
+    b.textContent='Redo from here';
+    b.onclick=()=>{if(busy||!confirm('Delete this clip and all after it?'))return;S.clips.length=i;S.job=null;S.final='';if(!i)S.cfg=null;save();render()};
+    d.append(b);$('clips').append(d);
+  });
+  $('final').textContent='';
+  if(S.final){link(S.final,'Open the full video to save it',$('final'));player(S.final,$('final'),'metadata')}
+}
+
+// Sends a job to fal.ai and waits. A job still running is picked up again, not paid for twice.
+async function api(slot,model,input){
+  const headers={Authorization:'Key '+$('key').value.trim(),'Content-Type':'application/json'};
+  if(!S.job||S.job.slot!==slot){
+    const r=await fetch('https://queue.fal.run/'+model,{method:'POST',headers,body:JSON.stringify(input)});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok)throw Error(r.status+' '+JSON.stringify(j.detail||j));
+    S.job={slot,status:j.status_url,result:j.response_url};save();
+  }
+  for(let fails=0;;){
+    await sleep(4000);
+    try{const r=await fetch(S.job.status,{headers});if(!r.ok)throw 0;if((await r.json()).status==='COMPLETED')break}
+    catch(e){if(++fails>30)throw Error('Lost contact. Tap Generate to carry on.')}
+  }
+  const r=await fetch(S.job.result,{headers}),d=await r.json();
+  S.job=null;save();
+  if(!r.ok)throw Error(JSON.stringify(d.detail||d));
+  return d;
+}
+async function join(){
+  if(S.clips.length<2)return say('Make at least two clips first.');
+  if(S.job&&S.job.slot[0]==='c')return say('A clip is still rendering. Tap Generate to collect it first.');
+  say('Joining the clips.');
+  S.final=(await api('m'+S.clips.length,'fal-ai/ffmpeg-api/merge-videos',{video_urls:S.clips})).video.url;
+  save();render();say('Your video is ready.');
+}
+async function generate(){
+  const lines=$('story').value.split('\n').map(s=>s.trim()).filter(Boolean),n=total(),c=cfg();
+  if(!$('key').value||!lines.length)return say('Add your API key and at least one scene.');
+  if(S.clips.length>=n)return say('Those clips are made. Pick a longer length or tap Join clips.');
+  if(!confirm(`Make ${n-S.clips.length} clips for about $${price().toFixed(2)}?`))return;
+  S.cfg=c;S.final='';stop=false;render();
+  while(S.clips.length<n&&!stop){
+    const i=S.clips.length,k=Math.floor(i*lines.length/n),again=i&&k===Math.floor((i-1)*lines.length/n);
+    const prompt=[(again?'Continuing the same action: ':'')+lines[k],$('look').value,S.cams[i%S.cams.length]].filter(Boolean).join('. ');
+    const input={prompt,duration:'10',generate_audio:c.sound};
+    say(`Making clip ${i+1} of ${n}. Keep this tab open.`);
+    if(i){
+      if(!S.job||S.job.slot!=='c'+i){const f=await api('f'+i,'fal-ai/ffmpeg-api/extract-frame',{video_url:S.clips[i-1],frame_type:'last'});S.frame=(f.images?.[0]||f.image).url}
+      input.start_image_url=S.frame;
+    }else input.aspect_ratio=c.aspect;
+    const out=await api('c'+i,`fal-ai/kling-video/v3/${c.tier}/${i?'image':'text'}-to-video`,input);
+    S.clips.push(out.video.url);save();render();
+  }
+  if(stop)say('Stopped. Tap Generate to carry on.');
+  else if(S.clips.length>1)await join();
+  else say('Test clip ready.');
+}
+async function run(job){
+  if(busy)return;busy=true;
+  try{await job()}catch(e){say('Problem: '+e.message)}
+  busy=false;save();
+}
+$('go').onclick=()=>run(generate);
+$('join').onclick=()=>run(join);
+$('stop').onclick=()=>{stop=true;say('Stopping after this clip.')};
+$('reset').onclick=()=>{if(busy||!confirm('Clear all clips? Save anything you want first.'))return;S.clips=[];S.cfg=S.job=null;S.final='';save();render()};
+for(const id of ['key','story','look','len','tier','aspect','sound'])$(id).onchange=()=>{save();render()};
+render();
+</script>
+</body>
+</html>
